@@ -1,0 +1,122 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:backorderdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: guest
+    password: guest
+    listener:
+      simple:
+        acknowledge-mode: manual          # manual ACK — message stays in queue until we commit
+        prefetch: 5                        # each worker fetches up to 5 messages at a time
+        retry:
+          enabled: true
+          initial-interval: 2000           # 2s before first retry
+          multiplier: 2.0                  # exponential backoff
+          max-interval: 30000              # cap at 30s
+          max-attempts: 3                  # then route to DLQ
+
+app:
+  inventory:
+    sync-cron: "0 0 * * * *"             # every hour on the hour
+  backorder:
+    stale-threshold-days: 7
+  rabbitmq:
+    # Main work queue
+    exchange: backorder.exchange
+    queue: backorder.work.queue
+    routing-key: inventory.restocked
+    # Dead-letter queue (failed after max-attempts)
+    dlx: backorder.dlx
+    dlq: backorder.dead.queue
+    dlq-routing-key: backorder.failed
+    # Worker concurrency
+    min-workers: 1
+    max-workers: 10
+
+shipping:
+  fedex:
+    base-url: https://apis.fedex.com
+    client-id: ${FEDEX_CLIENT_ID:changeme}
+    client-secret: ${FEDEX_CLIENT_SECRET:changeme}
+    account-number: ${FEDEX_ACCOUNT:changeme}
+    connect-timeout-ms: 3000
+    read-timeout-ms: 5000
+  ups:
+    base-url: https://onlinetools.ups.com
+    client-id: ${UPS_CLIENT_ID:changeme}
+    client-secret: ${UPS_CLIENT_SECRET:changeme}
+    connect-timeout-ms: 3000
+    read-timeout-ms: 5000
+  usps:
+    base-url: https://api.usps.com
+    client-id: ${USPS_CLIENT_ID:changeme}
+    client-secret: ${USPS_CLIENT_SECRET:changeme}
+    connect-timeout-ms: 3000
+    read-timeout-ms: 5000
+  # Maximum time (ms) to wait for ALL carriers before returning partial results.
+  # 500ms keeps p99 synchronous latency under 600ms. Tune based on observed carrier p99.
+  aggregation-timeout-ms: 500
+  cache:
+    ttl-minutes: 60
+    max-size: 50000          # ~150 MB at ~3 KB/entry; reduce if heap is constrained
+  executor:
+    core-pool-size: 20
+    max-pool-size: 50
+    queue-capacity: 500
+    thread-name-prefix: carrier-rate-
+  rabbitmq:
+    exchange: shipping.exchange
+    request-queue: shipping.rate.request.queue
+    request-routing-key: shipping.rate.request
+    dlx: shipping.dlx
+    dlq: shipping.rate.dlq
+    dlq-routing-key: shipping.rate.failed
+    # 5-minute TTL: a queued rate request older than this is stale and should be discarded
+    message-ttl-ms: 300000
+    min-workers: 5
+    max-workers: 20
+    prefetch: 3
+
+# Resilience4j circuit breakers — one per carrier
+resilience4j:
+  circuitbreaker:
+    instances:
+      FEDEX:
+        slidingWindowSize: 10
+        failureRateThreshold: 50
+        waitDurationInOpenState: 30s
+        permittedNumberOfCallsInHalfOpenState: 3
+        registerHealthIndicator: true
+      UPS:
+        slidingWindowSize: 10
+        failureRateThreshold: 50
+        waitDurationInOpenState: 30s
+        permittedNumberOfCallsInHalfOpenState: 3
+        registerHealthIndicator: true
+      USPS:
+        slidingWindowSize: 10
+        failureRateThreshold: 50
+        waitDurationInOpenState: 30s
+        permittedNumberOfCallsInHalfOpenState: 3
+        registerHealthIndicator: true
+
+logging:
+  level:
+    com.example.backorder: DEBUG
+    org.springframework.amqp: INFO

@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(find:*)",
+      "Bash(ls -la \"/c/Users/qinla/Downloads/backorder-system \\(1\\)\")",
+      "Bash(mvn --version)"
+    ]
+  }
+}
