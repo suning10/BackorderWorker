@@ -32,6 +32,13 @@ spring:
           max-attempts: 3                  # then route to DLQ
 
 app:
+  rate-limiter:
+    # Per-customer order limit. Prevents a single customer from flooding the queue
+    # (e.g. a runaway script placing thousands of orders/minute).
+    # Evict idle customer entries after 10 minutes to bound memory usage.
+    per-customer-orders-per-minute: 10
+    per-customer-cache-max-size: 100000
+    per-customer-idle-eviction-minutes: 10
   inventory:
     sync-cron: "0 0 * * * *"             # every hour on the hour
   backorder:
@@ -93,8 +100,26 @@ shipping:
     max-workers: 20
     prefetch: 3
 
-# Resilience4j circuit breakers — one per carrier
+# Resilience4j — rate limiters and circuit breakers
 resilience4j:
+  ratelimiter:
+    instances:
+      orderPlacement:
+        # 200 orders/sec globally. Protects the DB connection pool from burst writes.
+        # At 70K packages/day (~0.8/sec average), this headroom absorbs a 250× spike.
+        limitForPeriod: 200
+        limitRefreshPeriod: 1s
+        timeoutDuration: 0s      # reject immediately — never queue callers
+      shippingRateSync:
+        # 100 sync rate-quote requests/sec. Each triggers up to 3 carrier HTTP calls.
+        limitForPeriod: 100
+        limitRefreshPeriod: 1s
+        timeoutDuration: 0s
+      shippingRateAsync:
+        # 500 async enqueues/sec — cheaper than sync (just a RabbitMQ publish).
+        limitForPeriod: 500
+        limitRefreshPeriod: 1s
+        timeoutDuration: 0s
   circuitbreaker:
     instances:
       FEDEX:

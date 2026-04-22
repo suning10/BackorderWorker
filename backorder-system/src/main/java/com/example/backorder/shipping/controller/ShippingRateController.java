@@ -4,11 +4,14 @@ import com.example.backorder.shipping.model.ShipmentRequest;
 import com.example.backorder.shipping.model.ShippingRateRequestMessage;
 import com.example.backorder.shipping.model.ShippingRateResponse;
 import com.example.backorder.shipping.service.ShippingRateService;
+import io.github.resilience4j.ratelimiter.RequestNotPermitted;
+import io.github.resilience4j.ratelimiter.annotation.RateLimiter;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -57,6 +60,7 @@ public class ShippingRateController {
      * }
      */
     @PostMapping("/rates")
+    @RateLimiter(name = "shippingRateSync", fallbackMethod = "syncRateLimitFallback")
     public ResponseEntity<ShippingRateResponse> getRates(@Valid @RequestBody ShipmentRequest request) {
         log.info("[API] Sync rate request: {} → {} deadline={}",
                 request.getFromAddress().getZip(),
@@ -81,6 +85,7 @@ public class ShippingRateController {
      * (see TODO in ShippingRateRequestConsumer) to persist or forward the selected rate.
      */
     @PostMapping("/rates/async")
+    @RateLimiter(name = "shippingRateAsync", fallbackMethod = "asyncRateLimitFallback")
     public ResponseEntity<Map<String, String>> getRatesAsync(@Valid @RequestBody ShipmentRequest request) {
         String correlationId = UUID.randomUUID().toString();
 
@@ -97,5 +102,25 @@ public class ShippingRateController {
         return ResponseEntity.accepted()
                 .body(Map.of("correlationId", correlationId,
                              "status", "QUEUED"));
+    }
+
+    // ── Fallbacks ─────────────────────────────────────────────────────────────
+
+    private ResponseEntity<ShippingRateResponse> syncRateLimitFallback(
+            ShipmentRequest request, RequestNotPermitted ex) {
+        log.warn("[RateLimit] shippingRateSync limit exceeded: {} → {}",
+                request.getFromAddress().getZip(), request.getToAddress().getZip());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", "1")
+                .build();
+    }
+
+    private ResponseEntity<Map<String, String>> asyncRateLimitFallback(
+            ShipmentRequest request, RequestNotPermitted ex) {
+        log.warn("[RateLimit] shippingRateAsync limit exceeded: {} → {}",
+                request.getFromAddress().getZip(), request.getToAddress().getZip());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", "1")
+                .body(Map.of("error", "Too many requests. Retry after 1 second."));
     }
 }
