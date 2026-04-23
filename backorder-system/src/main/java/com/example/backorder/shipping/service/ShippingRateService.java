@@ -3,6 +3,7 @@ package com.example.backorder.shipping.service;
 import com.example.backorder.shipping.cache.CacheKeyBuilder;
 import com.example.backorder.shipping.cache.ShippingRateCache;
 import com.example.backorder.shipping.client.CarrierRateClient;
+import com.example.backorder.shipping.fallback.StaticRateTable;
 import com.example.backorder.shipping.model.CarrierRate;
 import com.example.backorder.shipping.model.ShipmentRequest;
 import com.example.backorder.shipping.model.ShippingRateResponse;
@@ -51,6 +52,7 @@ public class ShippingRateService {
     private final CacheKeyBuilder cacheKeyBuilder;
     private final RateAggregator aggregator;
     private final CircuitBreakerRegistry circuitBreakerRegistry;
+    private final StaticRateTable staticRateTable;
     private final Executor carrierExecutor;
 
     @Value("${shipping.aggregation-timeout-ms:500}")
@@ -62,12 +64,14 @@ public class ShippingRateService {
             CacheKeyBuilder cacheKeyBuilder,
             RateAggregator aggregator,
             CircuitBreakerRegistry circuitBreakerRegistry,
+            StaticRateTable staticRateTable,
             @Qualifier("carrierRateExecutor") Executor carrierExecutor) {
         this.carrierClients = carrierClients;
         this.cache = cache;
         this.cacheKeyBuilder = cacheKeyBuilder;
         this.aggregator = aggregator;
         this.circuitBreakerRegistry = circuitBreakerRegistry;
+        this.staticRateTable = staticRateTable;
         this.carrierExecutor = carrierExecutor;
     }
 
@@ -142,19 +146,35 @@ public class ShippingRateService {
 
     /**
      * Wraps a carrier call in its circuit breaker.
-     * Returns an empty list (rather than throwing) so the fan-out can continue
-     * collecting rates from other carriers.
+     *
+     * On any failure (CB open, timeout, API error) falls back to the static rate table
+     * for that carrier rather than returning an empty list. This ensures the aggregator
+     * always has rates from all carriers, even during a partial outage.
+     *
+     * Static rates are marked with fromStaticFallback=true so callers can distinguish
+     * them from live quotes. partialResult in the response will be false (all carriers
+     * are represented), but individual rates expose their source.
      */
     private List<CarrierRate> callWithCircuitBreaker(CarrierRateClient client, ShipmentRequest request) {
         CircuitBreaker cb = circuitBreakerRegistry.circuitBreaker(client.getCarrierName().name());
         try {
-            return cb.executeSupplier(() -> client.getRates(request));
+            List<CarrierRate> rates = cb.executeSupplier(() -> client.getRates(request));
+            if (!rates.isEmpty()) {
+                return rates;
+            }
+            log.warn("[Shipping] Carrier={} returned empty rates, using static fallback",
+                    client.getCarrierName());
+            return staticRateTable.lookup(client.getCarrierName(), request);
+
         } catch (CallNotPermittedException e) {
-            log.warn("[Shipping] Circuit breaker OPEN for carrier={}", client.getCarrierName());
-            return List.of();
+            log.warn("[Shipping] Circuit breaker OPEN for carrier={}, using static fallback",
+                    client.getCarrierName());
+            return staticRateTable.lookup(client.getCarrierName(), request);
+
         } catch (Exception e) {
-            log.error("[Shipping] Carrier={} failed: {}", client.getCarrierName(), e.getMessage());
-            return List.of();
+            log.error("[Shipping] Carrier={} failed: {}, using static fallback",
+                    client.getCarrierName(), e.getMessage());
+            return staticRateTable.lookup(client.getCarrierName(), request);
         }
     }
 }

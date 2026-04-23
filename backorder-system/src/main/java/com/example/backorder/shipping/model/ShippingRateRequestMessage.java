@@ -20,5 +20,11 @@ public class ShippingRateRequestMessage {
 
     private ShipmentRequest request;
 
+    /**
+     * Order to update after label generation. Null when the rate request
+     * is made outside the order fulfillment flow (e.g. ops tooling, integration tests).
+     */
+    private Long orderId;
+
     private Instant submittedAt;
 }

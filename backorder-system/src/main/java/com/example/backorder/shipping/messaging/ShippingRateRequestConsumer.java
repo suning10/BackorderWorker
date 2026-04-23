@@ -1,5 +1,9 @@
 package com.example.backorder.shipping.messaging;
 
+import com.example.backorder.model.Order;
+import com.example.backorder.model.OrderStatus;
+import com.example.backorder.repository.OrderRepository;
+import com.example.backorder.shipping.model.CarrierRate;
 import com.example.backorder.shipping.model.ShippingRateRequestMessage;
 import com.example.backorder.shipping.model.ShippingRateResponse;
 import com.example.backorder.shipping.service.ShippingRateService;
@@ -10,25 +14,22 @@ import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.support.AmqpHeaders;
 import org.springframework.messaging.handler.annotation.Header;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
+import java.time.Instant;
 
 /**
  * Async consumer for shipping rate requests.
  *
  * Flow:
- *  1. Receive ShippingRateRequestMessage from shipping.rate.request.queue
- *  2. Call ShippingRateService.getRates() (parallel carrier fan-out + cache)
- *  3. Log the cheapest rate (TODO: publish result / update order)
- *  4. ACK on success; NACK (no requeue) on failure → routes to DLQ
- *
- * Scaled between min-workers and max-workers by the shippingRateListenerContainerFactory.
- * At 70 K packages/day (~0.8/s average), 5 always-on workers is sufficient;
- * the factory scales to 20 during business-hours peaks.
- *
- * Note on TTL: messages expire after 5 minutes (configured on the queue).
- * If a message is picked up after expiry, the carrier rates may be stale —
- * log a warning rather than processing silently.
+ *  1. Receive ShippingRateRequestMessage (contains ShipmentRequest + optional orderId)
+ *  2. Call ShippingRateService.getRates() — parallel carrier fan-out + cache
+ *  3. If a qualifying rate is found:
+ *       a. TODO: call carrier label API → get real trackingNumber + label PDF
+ *       b. Write carrier, service, cost, trackingNumber to Order
+ *       c. Transition Order status: FULFILLED → LABEL_GENERATED
+ *  4. ACK on success; NACK (no requeue) on failure → DLQ
  */
 @Component
 @Slf4j
@@ -36,48 +37,71 @@ import java.io.IOException;
 public class ShippingRateRequestConsumer {
 
     private final ShippingRateService shippingRateService;
+    private final OrderRepository orderRepository;
 
     @RabbitListener(
         queues = "${shipping.rabbitmq.request-queue}",
         containerFactory = "shippingRateListenerContainerFactory"
     )
+    @Transactional
     public void consume(
             ShippingRateRequestMessage message,
             Channel channel,
             @Header(AmqpHeaders.DELIVERY_TAG) long deliveryTag) throws IOException {
 
-        log.info("[ShippingWorker] Processing rate request correlationId={} from={}  to={}",
+        log.info("[ShippingWorker] Processing correlationId={} orderId={} {} → {}",
                 message.getCorrelationId(),
+                message.getOrderId(),
                 message.getRequest().getFromAddress().getZip(),
                 message.getRequest().getToAddress().getZip());
 
         try {
             ShippingRateResponse response = shippingRateService.getRates(message.getRequest());
+            CarrierRate winner = response.getCheapest();
 
-            if (response.getCheapest() != null) {
-                log.info("[ShippingWorker] Best rate for correlationId={}: carrier={} service={} price={} ETA={}",
-                        message.getCorrelationId(),
-                        response.getCheapest().getCarrier(),
-                        response.getCheapest().getServiceName(),
-                        response.getCheapest().getPrice(),
-                        response.getCheapest().getEstimatedDelivery());
-            } else {
-                log.warn("[ShippingWorker] No qualifying rate found for correlationId={} deadline={}",
+            if (winner == null) {
+                log.warn("[ShippingWorker] No qualifying rate for correlationId={} deadline={}",
                         message.getCorrelationId(),
                         message.getRequest().getRequestedDeliveryDate());
-            }
+            } else {
+                log.info("[ShippingWorker] Selected carrier={} service={} price={} ETA={}",
+                        winner.getCarrier(), winner.getServiceName(),
+                        winner.getPrice(), winner.getEstimatedDelivery());
 
-            // TODO: publish result to downstream system or update order record
-            // e.g. rabbitTemplate.convertAndSend(resultExchange, resultRoutingKey,
-            //          new ShippingRateResultMessage(message.getCorrelationId(), response));
+                // TODO: replace stub with real carrier label API call
+                // LabelResult label = labelService.generateLabel(message.getRequest(), winner);
+                // String trackingNumber = label.getTrackingNumber();
+                // store label PDF: labelStore.save(message.getOrderId(), label.getPdf());
+                String trackingNumber = "STUB-" + winner.getCarrier() + "-" + message.getCorrelationId();
+
+                if (message.getOrderId() != null) {
+                    updateOrder(message.getOrderId(), winner, trackingNumber);
+                }
+            }
 
             channel.basicAck(deliveryTag, false);
 
         } catch (Exception e) {
-            log.error("[ShippingWorker] Failed to process correlationId={}: {}",
+            log.error("[ShippingWorker] Failed correlationId={}: {}",
                     message.getCorrelationId(), e.getMessage(), e);
-            // requeue=false → message goes to DLQ after container retry exhaustion
             channel.basicNack(deliveryTag, false, false);
         }
+    }
+
+    private void updateOrder(Long orderId, CarrierRate winner, String trackingNumber) {
+        Order order = orderRepository.findById(orderId)
+                .orElseThrow(() -> new IllegalStateException("Order not found: " + orderId));
+
+        order.setShippingCarrier(winner.getCarrier().name());
+        order.setShippingService(winner.getServiceName());
+        order.setShippingCost(winner.getPrice());
+        order.setTrackingNumber(trackingNumber);
+        order.setLabelGeneratedAt(Instant.now());
+        order.setStatus(OrderStatus.LABEL_GENERATED);
+
+        orderRepository.save(order);
+
+        log.info("[ShippingWorker] Order {} updated → LABEL_GENERATED tracking={}",
+                orderId, trackingNumber);
     }
 }

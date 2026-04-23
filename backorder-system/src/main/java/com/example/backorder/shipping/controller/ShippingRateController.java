@@ -86,16 +86,19 @@ public class ShippingRateController {
      */
     @PostMapping("/rates/async")
     @RateLimiter(name = "shippingRateAsync", fallbackMethod = "asyncRateLimitFallback")
-    public ResponseEntity<Map<String, String>> getRatesAsync(@Valid @RequestBody ShipmentRequest request) {
+    public ResponseEntity<Map<String, String>> getRatesAsync(
+            @Valid @RequestBody ShipmentRequest request,
+            @RequestParam(required = false) Long orderId) {
+
         String correlationId = UUID.randomUUID().toString();
 
         ShippingRateRequestMessage message = new ShippingRateRequestMessage(
-                correlationId, request, Instant.now());
+                correlationId, request, orderId, Instant.now());
 
         rabbitTemplate.convertAndSend(exchange, requestRoutingKey, message);
 
-        log.info("[API] Async rate request queued: correlationId={} {} → {}",
-                correlationId,
+        log.info("[API] Async rate request queued: correlationId={} orderId={} {} → {}",
+                correlationId, orderId,
                 request.getFromAddress().getZip(),
                 request.getToAddress().getZip());
 

@@ -5,5 +5,6 @@ public enum OrderStatus {
     BACKORDERED,
     PARTIALLY_FULFILLED,
     FULFILLED,
+    LABEL_GENERATED,
     CANCELLED
 }

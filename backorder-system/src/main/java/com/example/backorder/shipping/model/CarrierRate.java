@@ -9,7 +9,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 
 @Data
-@Builder
+@Builder(toBuilder = true)
 @NoArgsConstructor
 @AllArgsConstructor
 public class CarrierRate {
@@ -32,4 +32,11 @@ public class CarrierRate {
      * Set by RateAggregator after all rates are collected.
      */
     private boolean meetsDeadline;
+
+    /**
+     * True when this rate came from the static fallback table rather than a live carrier API.
+     * Treat as an estimate — price and transit days may not reflect current surcharges.
+     */
+    @Builder.Default
+    private boolean fromStaticFallback = false;
 }

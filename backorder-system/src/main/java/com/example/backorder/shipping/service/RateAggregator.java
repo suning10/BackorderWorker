@@ -33,7 +33,8 @@ public class RateAggregator {
                     boolean meets = deadline == null || !r.getEstimatedDelivery().isAfter(deadline);
                     return r.toBuilder().meetsDeadline(meets).build();
                 })
-                .sorted(Comparator.comparing(CarrierRate::getPrice))
+                .sorted(Comparator.comparing(CarrierRate::getPrice,
+                        Comparator.nullsLast(Comparator.naturalOrder())))
                 .toList();
 
         // Cheapest qualifying: meets deadline if one is set, else just cheapest overall
